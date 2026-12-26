@@ -146,10 +146,7 @@ document.addEventListener('DOMContentLoaded', () => {
       try {
         const res = await fetch('/api/merchant/create-paywall-link', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-merchant-id': currentMerchant ? currentMerchant.id : 'merch_default'
-          },
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             amount: 5,
             customerName: 'Demo Customer',
@@ -242,7 +239,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const data = await res.json();
 
         if (data.success && data.merchant) {
-          handleAuthSuccess(data.merchant);
+          handleAuthSuccess(data.merchant, data.token);
         } else {
           showToast(data.error || 'Invalid credentials');
         }
@@ -269,7 +266,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (data.success && data.merchant) {
           showToast('Account created successfully!');
-          handleAuthSuccess(data.merchant);
+          handleAuthSuccess(data.merchant, data.token);
         } else {
           showToast(data.error || 'Registration failed');
         }
@@ -297,9 +294,21 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function handleAuthSuccess(merchant) {
+  function getAuthToken() {
+    return localStorage.getItem('aurapay_token') || '';
+  }
+
+  function getAuthHeaders(extra = {}) {
+    const token = getAuthToken();
+    return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra };
+  }
+
+  function handleAuthSuccess(merchant, token) {
     currentMerchant = merchant;
     localStorage.setItem('aurapay_merchant', JSON.stringify(merchant));
+    if (token) {
+      localStorage.setItem('aurapay_token', token);
+    }
     updateNavState();
 
     if (!merchant.isOnboarded) {
@@ -313,7 +322,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function loadSavedSession() {
     const saved = localStorage.getItem('aurapay_merchant');
-    if (saved) {
+    const token = getAuthToken();
+    if (saved && token) {
       try {
         currentMerchant = JSON.parse(saved);
         updateNavState();
@@ -321,13 +331,15 @@ document.addEventListener('DOMContentLoaded', () => {
           loadDashboardData();
         }
       } catch (e) {}
-    } else {
-      // Load default demo merchant
+    } else if (token) {
       try {
-        const res = await fetch('/api/auth/me');
+        const res = await fetch('/api/auth/me', {
+          headers: getAuthHeaders()
+        });
         const data = await res.json();
         if (data.success && data.merchant) {
           currentMerchant = data.merchant;
+          localStorage.setItem('aurapay_merchant', JSON.stringify(data.merchant));
           updateNavState();
         }
       } catch (e) {}
@@ -524,7 +536,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const res = await fetch('/api/merchant/complete-onboarding', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
       const data = await res.json();
@@ -606,10 +618,7 @@ document.addEventListener('DOMContentLoaded', () => {
       try {
         const res = await fetch('/api/merchant/create-paywall-link', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-merchant-id': currentMerchant ? currentMerchant.id : 'merch_default'
-          },
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ amount, customerName, note })
         });
         const data = await res.json();
@@ -687,7 +696,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     try {
       const res = await fetch('/api/merchant/dashboard', {
-        headers: { 'x-merchant-id': currentMerchant.id }
+        headers: getAuthHeaders()
       });
       const data = await res.json();
 
@@ -781,10 +790,12 @@ print("Checkout URL:", data['checkoutUrl'])`;
     }
   }
 
-  function connectDashboardSSE(merchantId) {
+  function connectDashboardSSE() {
     if (merchantSse) return;
+    const token = getAuthToken();
+    if (!token) return;
     try {
-      merchantSse = new EventSource(`/api/merchant/events?merchantId=${merchantId}`);
+      merchantSse = new EventSource(`/api/merchant/events?token=${encodeURIComponent(token)}`);
       merchantSse.onmessage = (e) => {
         try {
           const payload = JSON.parse(e.data);
