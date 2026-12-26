@@ -19,7 +19,7 @@
     },
     {
       "source": "/api/:match*",
-      "destination": "https://6afaf4b100234cab448f.appwrite.network/api/:match*"
+      "destination": "https://YOUR_APPWRITE_FUNCTION_URL/api/:match*"
     }
   ]
 }

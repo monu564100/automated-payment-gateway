@@ -11,6 +11,11 @@ functions/payment-gateway/node_modules/
 # Local database cache & data files containing credentials
 data/store.json
 
+# Uploaded QR images (keep directories via .gitkeep if needed)
+uploads/*
+public/uploads/*
+qr-code.jpeg
+
 # Build and deployment caches
 .vercel/
 public/.vercel/

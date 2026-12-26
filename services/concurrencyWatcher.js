@@ -68,10 +68,11 @@ class ConcurrencyWatcher {
       // Initial sync of the last 15 emails to populate parsedUids cache
       await this.syncAndProcess(15);
 
-      // Ultra-fast background pulse loop: checks every 1000ms with light UID check
+      // Background pulse loop (default 5000ms; IMAP IDLE/exists handles instant push)
+      const pollMs = Math.max(2000, parseInt(process.env.IMAP_POLL_MS, 10) || 5000);
       this.pollInterval = setInterval(() => {
         this.syncAndProcess(3).catch(() => {});
-      }, 1000);
+      }, pollMs);
 
     } catch (err) {
       console.error(`[Watcher:${this.merchantId}] Initial connection failed:`, err.message);
@@ -177,9 +178,27 @@ class ConcurrencyWatcher {
       if (this.recentPayments.length > 50) this.recentPayments.pop();
     }
 
-    // If this payment has already been claimed for an order, ignore
+    // If this payment has already been claimed for an order (in memory or persisted in DB), ignore
     if (this.isPaymentClaimed(payment)) {
       return;
+    }
+
+    if (payment.utr || payment.txnId) {
+      const orClauses = [];
+      if (payment.utr) orClauses.push({ 'paymentDetails.utr': payment.utr });
+      if (payment.txnId) orClauses.push({ 'paymentDetails.txnId': payment.txnId });
+      try {
+        const alreadyClaimed = await OrderModel.findOne({
+          status: 'PAID',
+          $or: orClauses
+        }).select('orderId').lean();
+        if (alreadyClaimed) {
+          this.claimPayment(payment, alreadyClaimed.orderId);
+          return;
+        }
+      } catch (err) {
+        // Non-fatal; continue with in-memory dedup
+      }
     }
 
     // Direct live query to MongoDB Atlas so orders created from Appwrite/Vercel are immediately visible!

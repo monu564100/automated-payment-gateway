@@ -7,10 +7,13 @@ const jsQR = require('jsqr');
  */
 function buildUpiUri({ upiId, payeeName, amount, note, orderId }) {
   // 1. Payee VPA / UPI ID: Crucial - do NOT percent-encode '@' into '%40'!
-  const cleanVpa = (upiId || '8789601387@fam').trim();
+  const cleanVpa = (upiId || process.env.UPI_ID || '').trim();
+  if (!cleanVpa) {
+    throw new Error('Merchant UPI ID is not configured');
+  }
 
   // 2. Payee Merchant Name: Format and sanitize
-  const safeName = (payeeName || 'Monu Kumar').replace(/&/g, 'and').replace(/[^a-zA-Z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+  const safeName = (payeeName || process.env.PAYEE_NAME || 'Merchant').replace(/&/g, 'and').replace(/[^a-zA-Z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
   const cleanName = encodeURIComponent(safeName);
 
   // 3. Amount: Fixed to 2 decimal places
@@ -75,8 +78,8 @@ async function decodeQrImage(filePath) {
       return {
         success: true,
         raw,
-        upiId: upiId || '8789601387@fam',
-        payeeName: payeeName || 'FamPay Merchant'
+        upiId: upiId || '',
+        payeeName: payeeName || 'Merchant'
       };
     }
 
