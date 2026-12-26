@@ -103,27 +103,24 @@ module.exports = async ({ req, res, log, error }) => {
   // Create Checkout Order (Dynamic for user or via API Key)
   if (path.includes('/api/v1/checkout/create') && (method === 'POST' || method === 'GET')) {
     const apiKey = headers['x-api-key'] || (headers['authorization'] && headers['authorization'].replace('Bearer ', ''));
-    let merchant = null;
-    if (apiKey) {
-      merchant = await MerchantModel.findOne({ apiKey });
+    if (!apiKey) {
+      return res.json({ error: 'Missing x-api-key header' }, 401, corsHeaders);
     }
+    const merchant = await MerchantModel.findOne({ apiKey });
     if (!merchant) {
-      merchant = await MerchantModel.findOne({ id: 'merch_default' }) || await MerchantModel.findOne({});
-    }
-    if (!merchant) {
-      return res.json({ error: 'Merchant not configured' }, 404, corsHeaders);
+      return res.json({ error: 'Invalid API Key' }, 403, corsHeaders);
     }
 
     const { amount, customerName, customerEmail, note } = body;
     const baseAmount = parseFloat(amount || (req.query && req.query.amount) || 199.00);
     const numAmount = isNaN(baseAmount) || baseAmount <= 0 ? 199.00 : baseAmount;
 
-    // Concurrency Slot Allocation: Check active PENDING orders in the last 15 mins
-    const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
+    // Concurrency Slot Allocation: Check active PENDING orders in the last 30 mins
+    const thirtyMinsAgo = new Date(Date.now() - 30 * 60 * 1000);
     const activePending = await OrderModel.find({
       merchantId: merchant.id,
       status: 'PENDING',
-      createdAt: { $gte: fifteenMinsAgo }
+      createdAt: { $gte: thirtyMinsAgo }
     }).select('amount').lean();
 
     const usedAmounts = new Set(activePending.map(o => (o.amount || 0).toFixed(2)));
@@ -136,8 +133,11 @@ module.exports = async ({ req, res, log, error }) => {
 
     const orderId = `PAY-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
     const safeNote = (note || `Pay ${orderId}`).replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 24);
-    const cleanVpa = (merchant.upiId || '8789601387@fam').trim();
-    const safeName = (merchant.businessName || 'Monu Kumar').replace(/&/g, 'and').replace(/[^a-zA-Z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+    const cleanVpa = (merchant.upiId || process.env.UPI_ID || '').trim();
+    if (!cleanVpa) {
+      return res.json({ error: 'Merchant UPI ID is not configured' }, 500, corsHeaders);
+    }
+    const safeName = (merchant.businessName || process.env.PAYEE_NAME || 'Merchant').replace(/&/g, 'and').replace(/[^a-zA-Z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
     const cleanName = encodeURIComponent(safeName);
     const cleanAmount = Number(finalAmount).toFixed(2);
     const txnRef = encodeURIComponent(orderId);

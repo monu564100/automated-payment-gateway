@@ -5,6 +5,33 @@ const { MerchantModel, OrderModel, connectMongo, getIsConnected } = require('./m
 
 const DB_PATH = path.join(__dirname, '..', 'data', 'store.json');
 
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!password || !storedHash) return false;
+  if (!storedHash.includes(':')) {
+    return storedHash === password;
+  }
+  const [salt, keyHex] = storedHash.split(':');
+  const derived = crypto.scryptSync(password, salt, 64);
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+function sanitizeMerchant(merchant) {
+  if (!merchant) return null;
+  const { password, gmailAppPass, ...safe } = merchant;
+  return {
+    ...safe,
+    hasGmailAppPass: Boolean(gmailAppPass)
+  };
+}
+
 class Store {
   constructor() {
     this.data = {
@@ -94,19 +121,20 @@ class Store {
   ensureDefaultMerchant() {
     if (Object.keys(this.data.merchants).length === 0) {
       const defaultId = 'merch_default';
-      const defaultApiKey = 'aura_live_9f82b7c41a58e390d4e';
+      const defaultApiKey = process.env.DEFAULT_API_KEY || `aura_live_${crypto.randomBytes(16).toString('hex')}`;
+      const defaultPassword = process.env.DEFAULT_ADMIN_PASSWORD || crypto.randomBytes(12).toString('hex');
       const defaultMerchant = {
         id: defaultId,
-        name: process.env.PAYEE_NAME || 'Monu Kumar',
-        email: process.env.GMAIL_USER || 'huntkum@gmail.com',
-        password: 'password123',
-        businessName: process.env.BUSINESS_NAME || 'Apex Cloud & Payments',
-        upiId: process.env.UPI_ID || '8789601387@fam',
+        name: process.env.PAYEE_NAME || 'Merchant',
+        email: (process.env.GMAIL_USER || 'admin@example.com').toLowerCase().trim(),
+        password: hashPassword(defaultPassword),
+        businessName: process.env.BUSINESS_NAME || 'AuraPay Store',
+        upiId: process.env.UPI_ID || '',
         qrImagePath: '/uploads/default-qr.jpeg',
-        gmailUser: process.env.GMAIL_USER || 'huntkum@gmail.com',
+        gmailUser: process.env.GMAIL_USER || '',
         gmailAppPass: process.env.GMAIL_APP_PASS || '',
         apiKey: defaultApiKey,
-        isOnboarded: true,
+        isOnboarded: Boolean(process.env.UPI_ID && process.env.GMAIL_USER && process.env.GMAIL_APP_PASS),
         createdAt: new Date().toISOString()
       };
       this.data.merchants[defaultId] = defaultMerchant;
@@ -121,9 +149,9 @@ class Store {
       id,
       name: data.name || 'Merchant',
       email: data.email.toLowerCase().trim(),
-      password: data.password,
+      password: hashPassword(data.password),
       businessName: data.businessName || `${data.name}'s Store`,
-      upiId: data.upiId || '8789601387@fam',
+      upiId: data.upiId || '',
       qrImagePath: data.qrImagePath || '/uploads/default-qr.jpeg',
       gmailUser: data.gmailUser || data.email,
       gmailAppPass: data.gmailAppPass || '',
@@ -172,7 +200,7 @@ class Store {
   }
 
   createOrder(data) {
-    const orderId = `PAY-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+    const orderId = data.orderId || `PAY-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
     const order = {
       orderId,
       merchantId: data.merchantId,
@@ -233,6 +261,22 @@ class Store {
       })
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)); // Newest first
   }
+
+  allocateUniqueAmount(merchantId, baseAmount, maxOffsets = 50) {
+    const pending = this.getPendingOrdersByMerchant(merchantId);
+    const used = new Set(pending.map(o => (o.amount || 0).toFixed(2)));
+    let finalAmount = parseFloat(baseAmount);
+    let offset = 0;
+    while (used.has(finalAmount.toFixed(2)) && offset < maxOffsets) {
+      offset++;
+      finalAmount = parseFloat((baseAmount + offset * 0.01).toFixed(2));
+    }
+    return finalAmount;
+  }
 }
 
-module.exports = new Store();
+const storeInstance = new Store();
+storeInstance.hashPassword = hashPassword;
+storeInstance.verifyPassword = verifyPassword;
+storeInstance.sanitizeMerchant = sanitizeMerchant;
+module.exports = storeInstance;

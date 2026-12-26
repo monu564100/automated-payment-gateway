@@ -9,6 +9,7 @@ const { ImapFlow } = require('imapflow');
 const store = require('./services/store');
 const qrHelper = require('./services/qrHelper');
 const watcherManager = require('./services/concurrencyWatcher');
+const { signToken, requireMerchantAuth } = require('./services/auth');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -27,7 +28,10 @@ const storage = multer.diskStorage({
 const upload = multer({ storage });
 
 // Middleware
-app.use(cors());
+const allowedOrigins = process.env.ALLOWED_ORIGINS
+  ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()).filter(Boolean)
+  : null;
+app.use(cors(allowedOrigins ? { origin: allowedOrigins } : undefined));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, 'public')));
@@ -64,7 +68,8 @@ app.post('/api/auth/register', (req, res) => {
 
   res.json({
     success: true,
-    merchant
+    token: signToken({ merchantId: merchant.id }),
+    merchant: store.sanitizeMerchant(merchant)
   });
 });
 
@@ -76,7 +81,7 @@ app.post('/api/auth/login', (req, res) => {
   }
 
   const merchant = store.getMerchantByEmail(email);
-  if (!merchant || merchant.password !== password) {
+  if (!merchant || !store.verifyPassword(password, merchant.password)) {
     return res.status(401).json({ error: 'Invalid email or password' });
   }
 
@@ -87,18 +92,18 @@ app.post('/api/auth/login', (req, res) => {
 
   res.json({
     success: true,
-    merchant
+    token: signToken({ merchantId: merchant.id }),
+    merchant: store.sanitizeMerchant(merchant)
   });
 });
 
 // Get current merchant profile
-app.get('/api/auth/me', (req, res) => {
-  const merchantId = req.headers['x-merchant-id'] || 'merch_default';
-  const merchant = store.getMerchantById(merchantId);
+app.get('/api/auth/me', requireMerchantAuth, (req, res) => {
+  const merchant = store.getMerchantById(req.merchantId);
   if (!merchant) {
     return res.status(404).json({ error: 'Merchant not found' });
   }
-  res.json({ success: true, merchant });
+  res.json({ success: true, merchant: store.sanitizeMerchant(merchant) });
 });
 
 // ==============================================================
@@ -120,8 +125,8 @@ app.post('/api/merchant/upload-qr', upload.single('qrImage'), async (req, res) =
   res.json({
     success: true,
     qrImagePath: webPath,
-    detectedUpiId: decoded.upiId || '8789601387@fam',
-    detectedPayeeName: decoded.payeeName || 'FamPay Merchant',
+    detectedUpiId: decoded.upiId || '',
+    detectedPayeeName: decoded.payeeName || 'Merchant',
     rawQrData: decoded.raw || ''
   });
 });
@@ -165,9 +170,10 @@ app.post('/api/merchant/test-email', async (req, res) => {
 });
 
 // Complete Onboarding
-app.post('/api/merchant/complete-onboarding', async (req, res) => {
-  const { merchantId, businessName, upiId, qrImagePath, gmailUser, gmailAppPass } = req.body;
-  
+app.post('/api/merchant/complete-onboarding', requireMerchantAuth, async (req, res) => {
+  const { businessName, upiId, qrImagePath, gmailUser, gmailAppPass } = req.body;
+  const merchantId = req.merchantId;
+
   const merchant = store.getMerchantById(merchantId);
   if (!merchant) {
     return res.status(404).json({ error: 'Merchant not found' });
@@ -187,7 +193,7 @@ app.post('/api/merchant/complete-onboarding', async (req, res) => {
 
   res.json({
     success: true,
-    merchant: updated
+    merchant: store.sanitizeMerchant(updated)
   });
 });
 
@@ -195,8 +201,8 @@ app.post('/api/merchant/complete-onboarding', async (req, res) => {
 // 3. MERCHANT DASHBOARD ENDPOINTS
 // ==============================================================
 
-app.get('/api/merchant/dashboard', (req, res) => {
-  const merchantId = req.headers['x-merchant-id'] || 'merch_default';
+app.get('/api/merchant/dashboard', requireMerchantAuth, (req, res) => {
+  const merchantId = req.merchantId;
   const merchant = store.getMerchantById(merchantId);
   if (!merchant) return res.status(404).json({ error: 'Merchant not found' });
 
@@ -233,8 +239,8 @@ app.get('/api/merchant/dashboard', (req, res) => {
 });
 
 // Create Hosted Paywall Link
-app.post('/api/merchant/create-paywall-link', async (req, res) => {
-  const merchantId = req.headers['x-merchant-id'] || 'merch_default';
+app.post('/api/merchant/create-paywall-link', requireMerchantAuth, async (req, res) => {
+  const merchantId = req.merchantId;
   const { amount, customerName, customerEmail, note } = req.body;
 
   const merchant = store.getMerchantById(merchantId);
@@ -245,15 +251,8 @@ app.post('/api/merchant/create-paywall-link', async (req, res) => {
     return res.status(400).json({ error: 'Valid payment amount required' });
   }
 
-  // Micro-offset concurrency slot allocation:
-  const pending = store.getPendingOrdersByMerchant(merchantId);
-  const used = new Set(pending.map(o => (o.amount || 0).toFixed(2)));
-  let finalAmount = numAmount;
-  let offset = 0;
-  while (used.has(finalAmount.toFixed(2)) && offset < 50) {
-    offset++;
-    finalAmount = parseFloat((numAmount + offset * 0.01).toFixed(2));
-  }
+  // Micro-offset concurrency slot allocation
+  const finalAmount = store.allocateUniqueAmount(merchantId, numAmount);
 
   // Pre-generate dynamic QR data with isolated exact amount and order ID
   const orderId = `PAY-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
@@ -266,6 +265,7 @@ app.post('/api/merchant/create-paywall-link', async (req, res) => {
   });
 
   const order = store.createOrder({
+    orderId,
     merchantId,
     amount: finalAmount,
     customerName,
@@ -283,8 +283,8 @@ app.post('/api/merchant/create-paywall-link', async (req, res) => {
 });
 
 // Regenerate API Key
-app.post('/api/merchant/regenerate-api-key', (req, res) => {
-  const merchantId = req.headers['x-merchant-id'] || 'merch_default';
+app.post('/api/merchant/regenerate-api-key', requireMerchantAuth, (req, res) => {
+  const merchantId = req.merchantId;
   const crypto = require('crypto');
   const newKey = `aura_live_${crypto.randomBytes(16).toString('hex')}`;
   
@@ -293,8 +293,8 @@ app.post('/api/merchant/regenerate-api-key', (req, res) => {
 });
 
 // SSE Stream for Merchant Dashboard
-app.get('/api/merchant/events', (req, res) => {
-  const merchantId = req.query.merchantId || 'merch_default';
+app.get('/api/merchant/events', requireMerchantAuth, (req, res) => {
+  const merchantId = req.merchantId;
   const merchant = store.getMerchantById(merchantId);
   if (!merchant) return res.status(404).end();
 
@@ -331,15 +331,8 @@ app.post('/api/v1/checkout/create', async (req, res) => {
     return res.status(400).json({ error: 'Invalid amount' });
   }
 
-  // Micro-offset concurrency slot allocation:
-  const pending = store.getPendingOrdersByMerchant(merchant.id);
-  const used = new Set(pending.map(o => (o.amount || 0).toFixed(2)));
-  let finalAmount = numAmount;
-  let offset = 0;
-  while (used.has(finalAmount.toFixed(2)) && offset < 50) {
-    offset++;
-    finalAmount = parseFloat((numAmount + offset * 0.01).toFixed(2));
-  }
+  // Micro-offset concurrency slot allocation
+  const finalAmount = store.allocateUniqueAmount(merchant.id, numAmount);
 
   const orderId = `PAY-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
   const { upiUri, qrDataUrl } = await qrHelper.generateDynamicQrDataUrl({
@@ -351,6 +344,7 @@ app.post('/api/v1/checkout/create', async (req, res) => {
   });
 
   const order = store.createOrder({
+    orderId,
     merchantId: merchant.id,
     amount: finalAmount,
     customerName,
@@ -414,7 +408,7 @@ app.get('/api/v1/checkout/:orderId', async (req, res) => {
     },
     merchant: {
       businessName: merchant ? merchant.businessName : 'Merchant Payee',
-      upiId: merchant ? merchant.upiId : '8789601387@fam',
+      upiId: merchant ? merchant.upiId : '',
       qrImagePath: merchant ? merchant.qrImagePath : '/uploads/default-qr.jpeg'
     }
   });
@@ -464,16 +458,19 @@ app.get('/api/v1/checkout/delivery/:orderId', (req, res) => {
     });
   }
 
-  const DRIVE_VIEW_URL = 'https://drive.google.com/file/d/17kwNVuo_KY9XiRi5ohNXdo93CeQr0d3I/view?usp=sharing';
-  const DRIVE_DOWNLOAD_URL = 'https://drive.google.com/uc?export=download&id=17kwNVuo_KY9XiRi5ohNXdo93CeQr0d3I';
-  const targetUrl = req.query.download === '1' ? DRIVE_DOWNLOAD_URL : DRIVE_VIEW_URL;
+  const deliveryViewUrl = process.env.DELIVERY_VIEW_URL || '';
+  const deliveryDownloadUrl = process.env.DELIVERY_DOWNLOAD_URL || deliveryViewUrl;
+  if (!deliveryViewUrl) {
+    return res.status(500).json({ error: 'Delivery URL is not configured on the server.' });
+  }
+  const targetUrl = req.query.download === '1' ? deliveryDownloadUrl : deliveryViewUrl;
 
   if (req.xhr || req.headers.accept?.includes('application/json') || req.query.format === 'json') {
     return res.json({
       success: true,
       verified: true,
-      deliveryUrl: DRIVE_VIEW_URL,
-      downloadUrl: DRIVE_DOWNLOAD_URL
+      deliveryUrl: deliveryViewUrl,
+      downloadUrl: deliveryDownloadUrl
     });
   }
 
@@ -543,11 +540,20 @@ app.post('/api/v1/checkout/verify-utr', async (req, res) => {
   });
 });
 
-// Simulation endpoint to test concurrent payments
+// Simulation endpoint to test concurrent payments (disabled in production unless explicitly allowed)
 app.post('/api/v1/simulate-payment', (req, res) => {
-  const { merchantId = 'merch_default', amount = 5, payerName = 'Concurrent Tester', utr } = req.body;
-  const merchant = store.getMerchantById(merchantId);
-  if (!merchant) return res.status(404).json({ error: 'Merchant not found' });
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PAYMENT_SIMULATION !== 'true') {
+    return res.status(403).json({ error: 'Payment simulation is disabled in production' });
+  }
+
+  const apiKey = req.headers['x-api-key'] || (req.headers.authorization && req.headers.authorization.replace('Bearer ', ''));
+  if (!apiKey) {
+    return res.status(401).json({ error: 'Missing x-api-key header' });
+  }
+  const merchant = store.getMerchantByApiKey(apiKey);
+  if (!merchant) return res.status(403).json({ error: 'Invalid API Key' });
+
+  const { amount = 5, payerName = 'Concurrent Tester', utr } = req.body;
 
   const watcher = watcherManager.getOrCreate(merchant);
   const simulatedPayment = {

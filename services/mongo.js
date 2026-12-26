@@ -5,9 +5,9 @@ const MerchantSchema = new mongoose.Schema({
   id: { type: String, required: true, unique: true, index: true },
   name: { type: String, default: 'Merchant' },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-  password: { type: String, default: 'password123' },
+  password: { type: String, required: true },
   businessName: { type: String, default: 'Store' },
-  upiId: { type: String, default: '8789601387@fam' },
+  upiId: { type: String, default: '' },
   qrImagePath: { type: String, default: '/uploads/default-qr.jpeg' },
   gmailUser: { type: String, default: '' },
   gmailAppPass: { type: String, default: '' },
@@ -29,12 +29,17 @@ const OrderSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now },
   verifiedAt: { type: Date, default: null },
   paymentDetails: {
+    uid: Number,
     amount: Number,
-    sender: String,
-    utr: String,
-    txnId: String,
-    rawText: String,
-    timestamp: Date
+    senderName: String,
+    utr: { type: String, index: true },
+    txnId: { type: String, index: true },
+    date: Date,
+    rawSubject: String,
+    snippet: String,
+    source: String,
+    claimedByOrder: String,
+    claimedAt: Date
   }
 }, { timestamps: true });
 
